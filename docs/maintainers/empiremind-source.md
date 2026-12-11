@@ -17,7 +17,7 @@ The upstream installation instructions in the README still name upstream release
 
 ## Verification
 
-`CI` runs on pull requests and branch pushes with read-only repository permissions. It uses SHA-pinned GitHub-owned actions and Corepack to select the repository's pinned pnpm version. Checkout credentials are not persisted. No Cloudflare or model-provider credentials are supplied, and an empty runner configuration directory isolates local account state.
+`CI` runs on pull requests and branch pushes with read-only repository permissions. It uses SHA-pinned GitHub-owned actions and Corepack to select the repository's pinned pnpm version. Pull requests check out the proposed head commit; push and manual events use the event commit. Checkout credentials are not persisted. No Cloudflare or model-provider credentials are supplied, and an empty runner configuration directory isolates local account state.
 
 Install with `pnpm install --frozen-lockfile` at the repository root, then run the existing scripts:
 
