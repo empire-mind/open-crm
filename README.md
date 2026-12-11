@@ -1,5 +1,9 @@
 # OpenCRM
 
+This is the [EmpireMind source fork](https://github.com/empire-mind/open-crm) of
+[every-app/open-crm](https://github.com/every-app/open-crm). See the
+[source maintenance and release policy](docs/maintainers/empiremind-source.md).
+
 > **A CRM that files your conversations for you.**
 >
 > Connect Gmail or Outlook and your conversations and meetings land on the right companies and contacts.

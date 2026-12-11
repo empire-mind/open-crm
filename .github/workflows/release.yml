@@ -1,20 +1,7 @@
 name: Release
-# Builds the app as `pnpm everyapp release` does and publishes
-# everyapp-release.tar.gz on a GitHub release: the asset
-# `pnpm everyapp install https://github.com/<owner>/<repo>` fetches from the
-# repository's latest release. Installed by `pnpm pack-for-app --workflow`
-# from an Every App checkout (docs/runbooks/app-releases.md there).
-#
-#   pull_request        builds; the tarball is a run artifact, no release
-#   push to main        publishes a release tagged v<package.json version>,
-#                       or v<version>-<date>-<sha> when that tag exists
-#   push of a tag v*    publishes a release with that tag
-#   workflow_dispatch   publishes a draft release from the chosen ref
-#
-# The build needs no Cloudflare account and no secret: `everyapp release`
-# packs a tenant-neutral Build Output; the Gateway that installs it fills in
-# the account. The CLI and the SDK are the published packages pinned in
-# package.json, so nothing here depends on a checkout of the Every App repository.
+# All repositories can build a tenant-neutral release artifact without credentials.
+# Only the exact upstream repository can publish it. EmpireMind releases need a
+# separately reviewed release process; a push, tag or dispatch here never publishes.
 on:
   pull_request:
   push:
@@ -23,36 +10,45 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: everyapp release
+  build:
+    name: Package release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Vite's SSR build of a large app wants more than Node's default heap.
+      CI: "true"
       NODE_OPTIONS: --max-old-space-size=4096
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha256: ${{ steps.release.outputs.sha256 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The tags, so a version that was released already gets a suffix.
-          fetch-depth: 0
-
-      - name: Setup pnpm
-        # The version is package.json's packageManager.
-        uses: pnpm/action-setup@v4
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "^22.18.0"
-          cache: pnpm
+
+      - name: Isolate account configuration
+        run: echo "XDG_CONFIG_HOME=$(mktemp -d)" >> "$GITHUB_ENV"
+
+      - name: Enable the pinned pnpm version
+        run: |
+          corepack enable
+          pnpm --version
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -60,49 +56,81 @@ jobs:
       - name: Pack the release
         run: pnpm exec everyapp release --json --out everyapp-release.tar.gz | tee release.ndjson
 
-      - name: Read the release
+      - name: Verify the release metadata
         id: release
         run: |
-          done=$(jq -c 'select(.type == "done")' release.ndjson | tail -n 1)
-          test -n "$done"
-          echo "version=$(jq -r '.data.version' <<<"$done")" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(jq -r '.data.sha256' <<<"$done")" >> "$GITHUB_OUTPUT"
+          done=$(jq -sc -e 'map(select(.type == "done")) | last' release.ndjson)
+          version=$(jq -er '.data.version' <<<"$done")
+          sha256=$(jq -er '.data.sha256' <<<"$done")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.-]+)?$ ]]
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$sha256" everyapp-release.tar.gz | sha256sum --check
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
       - name: Keep the tarball with the run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: everyapp-release
           path: everyapp-release.tar.gz
           if-no-files-found: error
+          retention-days: 14
+
+  publish-upstream:
+    name: Publish upstream release
+    needs: build
+    if: >-
+      github.repository == 'every-app/open-crm' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        (github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch)))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the checked artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: everyapp-release
+
+      - name: Verify the downloaded artifact
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: printf '%s  %s\n' "$SHA256" everyapp-release.tar.gz | sha256sum --check
 
       - name: Choose the tag
-        if: github.event_name != 'pull_request'
         id: tag
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          version="${{ steps.release.outputs.version }}"
           stamp="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          if [ "${{ github.ref_type }}" = tag ]; then
-            tag="${{ github.ref_name }}"
-          elif [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            tag="v$version-$stamp"
-          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            tag="v$version-$stamp"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="v$VERSION-$stamp"
+          elif git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            tag="v$VERSION-$stamp"
           else
-            tag="v$version"
+            tag="v$VERSION"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Publish the release
-        # A push to the default branch, a v* tag, or a dispatch (as a draft).
-        if: >-
-          github.event_name == 'workflow_dispatch'
-          || github.ref_type == 'tag'
-          || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-          DRAFT: ${{ github.event_name == 'workflow_dispatch' && '--draft' || '' }}
-          SHA256: ${{ steps.release.outputs.sha256 }}
+          IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           {
             echo "Built from ${GITHUB_SHA} by the Release workflow."
@@ -115,4 +143,8 @@ jobs:
             echo
             echo "everyapp-release.tar.gz SHA-256: ${SHA256}"
           } > notes.md
-          gh release create "$TAG" everyapp-release.tar.gz --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA" $DRAFT
+          flags=()
+          if [ "$IS_DRAFT" = true ]; then
+            flags+=(--draft)
+          fi
+          gh release create "$TAG" everyapp-release.tar.gz --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA" "${flags[@]}"
