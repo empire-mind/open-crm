@@ -48,7 +48,7 @@
     "drizzle-orm": "^0.45.2",
     "fflate": "^0.8.3",
     "jose": "^6.2.12",
-    "papaparse": "^5.7.0",
+    "papaparse": "^5.7.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "recharts": "^3.10.1",
